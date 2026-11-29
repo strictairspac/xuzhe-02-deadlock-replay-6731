@@ -18,6 +18,13 @@ class Action(StrEnum):
     NEW_INPUT = "input.created"
     QUEUE = "run.queued"
     COMPLETE = "run.finished"
+    SHIFT_LIMIT = "shift.limit_set"
+
+
+class Outcome(StrEnum):
+    RESOLVED = "resolved"
+    UNSOLVABLE = "unsolvable"
+    INSUFFICIENT = "insufficient_budget"
 
 
 WRITERS = frozenset({Role.ADMIN, Role.OPERATOR})

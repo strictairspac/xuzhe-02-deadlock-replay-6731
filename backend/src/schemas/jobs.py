@@ -2,7 +2,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from src.domain.inputs import Payload
+from src.domain.inputs import Code, Frames, Payload
 
 
 class BatchCreate(BaseModel):
@@ -14,3 +14,9 @@ class BatchCreate(BaseModel):
 class RunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     input_id: UUID
+
+
+class ShiftCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    shift_code: Code
+    rework_frame_limit: Frames | None = None

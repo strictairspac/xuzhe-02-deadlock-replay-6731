@@ -13,7 +13,17 @@
 
 ## 核心机制
 
-按共享锁、独占锁与请求排队次序建立等待图，用 Tarjan 强连通分量定位环。优先回滚保护级较低、已完成渲染帧较少、启动较晚的任务，每次撤销后重建等待图。
+按共享锁、独占锁与请求排队次序建立等待图，用 Tarjan 强连通分量定位环。对每个环搜索返工帧数最少的回滚组合（而非逐个贪心），同帧数时按保护级较低、已完成渲染帧较少、启动较晚、事务名的既定偏好在环内取舍；回滚后授予可推进的请求并重建等待图，直到无环。
+
+### 班次返工额度
+
+排片组给每个发片班次定返工帧数上限（`Shift.rework_frame_limit`），同一班次的字幕死锁复盘共用这一额度。快照可用 `shift` 字段（对象或已登记的班次标识）声明班次，未声明班次的复盘不占用额度。
+
+- 复盘先求出**最少返工帧数**的解环方案（一个事务的回滚代价等于其 `rendered_frames`）；同帧数时按 `protected_priority`、`rendered_frames`、启动更晚、事务名的既定偏好取舍。
+- 点名保交付的母版（每个渲染的 `must_deliver`/`delivery_protected` 标记，或快照级 `protected_masters` 列表）**不得回滚**。若某个死锁环内全部成员都被保交付，则该复盘**无解**（`unsolvable`）。
+- 方案所需帧数超过班次余额时**额度不足**（`insufficient_budget`）。无解与额度不足分别报告，两种结果都**不扣帧**。
+- 安排（回滚、授予、重试顺序）与扣账在**同一笔事务**里提交；并发复盘在班次额度行上串行判定，以安排生效时的余额为准。发布超时后重试由运行行认领（claim）与 `review_debits` 运行主键双重保护，同一次复盘不会重复扣帧。
+- 运行证据记录结果类型、回滚了哪些事务、每个事务扣了多少帧、所需帧数与扣账前后余额，可用 `/api/runs/{id}/export` 与 `/api/reviews/{id}/debits` 核对。
 
 有界的字幕调度快照重放，保留已获的锁；不读取生产锁表，不模拟 InnoDB 的间隙锁或恢复进度。
 
@@ -44,23 +54,26 @@ API 网关 `http://127.0.0.1:18471`。直接后端端口为 `19471`，数据库�
 | 账户 | 能力 |
 |---|---|
 | `viewer@demo.local` | 读取输入、任务和下载已完成证据 |
-| `operator@demo.local` | 读取并提交输入和执行任务 |
-| `admin@demo.local` | 以上权限及读取审计记录 |
+| `operator@demo.local` | 读取并提交输入和执行任务，登记班次额度 |
+| `admin@demo.local` | 以上权限及读取审计记录、扣账明细 |
 
 ## 业务交班剧本
 
 1. 访问 `http://127.0.0.1:18471/health`，确认数据库与 worker 就绪。
 2. POST `/api/auth/login` 取得操作员 JWT。随后的鉴权请求使用 `Authorization: Bearer <access_token>`。
 3. GET `/api/batches` 获取交班样本 ID，再 GET `/api/batches/{id}` 读取输入和校验和。
-4. POST `/api/batches` 保存这次交班快照，请求示例如下。
-5. POST `/api/runs` 携带 `{"input_id":"<新批次 ID>"}` 创建后台执行。
-6. GET `/api/runs/{id}` 直到状态为 `succeeded`，检查证据。
-7. GET `/api/runs/{id}/export` 下载 JSON。管理员可以从 `/api/audit` 查到创建、排队和完成记录。
+4. POST `/api/shifts` 登记发片班次及其返工帧上限，例如 `{"shift_code":"NIGHT-A","rework_frame_limit":120}`；GET `/api/shifts/{code}` 查余额。
+5. POST `/api/batches` 保存这次交班快照（`data.shift` 指向该班次），请求示例如下。
+6. POST `/api/runs` 携带 `{"input_id":"<新批次 ID>"}` 创建后台执行。
+7. GET `/api/runs/{id}` 直到状态为 `succeeded`，检查证据中的 `outcome`、`rolled_back`、`frames_debited` 与 `balance_before`。
+8. GET `/api/runs/{id}/export` 下载 JSON。管理员可以从 `/api/audit` 查到创建、排队和完成记录，从 `/api/reviews/{id}/debits` 核对扣账。
 
 ```json
 {
   "label": "交班验证",
   "data": {
+    "shift": {"code": "NIGHT-A"},
+    "protected_masters": ["ZH-MASTER"],
     "renders": [
       {
         "transaction": "ZH-MASTER",
